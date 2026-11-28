@@ -2,7 +2,8 @@
 Mihretab Esayas    ATE/7353/14
 Andualem Yaregal  ATE/9570/14
 Amanuel Belachew ATE/3350/15
-Befiker Gezahegn  ATE/6972/14
+
+`befiker and henok have dropped the course so they are not a member of this group` 
 
 # Documentation question answering (RAG)
 
