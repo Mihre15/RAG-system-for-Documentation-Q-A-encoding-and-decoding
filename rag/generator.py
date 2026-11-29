@@ -82,7 +82,12 @@ class FlanGenerator:
                 num_beams=1,
             )
         text = self.tokenizer.decode(output_ids[0], skip_special_tokens=True)
-        return Generation(text=text.strip(), shown=list(shown), prompt_tokens=n_tokens)
+        return Generation(
+            text=text.strip(),
+            shown=list(shown),
+            prompt_tokens=n_tokens,
+            prompt=prompt,
+        )
 
     def _count_tokens(self, prompt: str) -> int:
         return len(self.tokenizer.encode(prompt, add_special_tokens=True))

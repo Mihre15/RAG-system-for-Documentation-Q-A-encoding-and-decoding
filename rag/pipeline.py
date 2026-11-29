@@ -117,6 +117,7 @@ class RagPipeline:
                 retrieved=hits,
                 shown=list(generation.shown),
                 prompt_tokens=generation.prompt_tokens,
+                prompt=generation.prompt,
             )
         citations = [
             Citation(source=chunk.source, index=chunk.index, chunk_id=chunk.chunk_id)
@@ -129,6 +130,7 @@ class RagPipeline:
             retrieved=hits,
             shown=list(generation.shown),
             prompt_tokens=generation.prompt_tokens,
+            prompt=generation.prompt,
         )
 
 

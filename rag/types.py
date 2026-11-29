@@ -34,11 +34,12 @@ class Citation:
 
 @dataclass
 class Generation:
-    """What the language model returned, and which passages it was shown."""
+    """What the language model returned, what it was shown, and its prompt."""
 
     text: str
     shown: list[Chunk]
     prompt_tokens: int
+    prompt: str
 
 
 @dataclass
@@ -48,6 +49,7 @@ class Answer:
     retrieved is filled even when we abstain, so evaluation can score
     the search step separately from the answer step.
     prompt_tokens is None when the language model was not called.
+    prompt is the exact prompt sent to the model, or None when it was not called.
     """
 
     text: str
@@ -56,3 +58,4 @@ class Answer:
     retrieved: list[tuple[Chunk, float]]
     shown: list[Chunk]
     prompt_tokens: int | None = None
+    prompt: str | None = None
