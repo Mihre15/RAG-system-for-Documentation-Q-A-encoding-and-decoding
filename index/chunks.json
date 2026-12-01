@@ -30,6 +30,18 @@
     "text": "Search note bodies with northstar search followed by a word, for example northstar search mitochondria. Search is case-insensitive and matches whole words only. It does not search titles."
   },
   {
+    "chunk_id": "docs/faq.md#0",
+    "source": "docs/faq.md",
+    "index": 0,
+    "text": "# Frequently asked questions\n\n## How do I reset my Northstar Notes password?"
+  },
+  {
+    "chunk_id": "docs/faq.md#1",
+    "source": "docs/faq.md",
+    "index": 1,
+    "text": "Northstar Notes is a local command-line notebook that stores notes as plain text files. It does not have user accounts or a password-reset feature, so there is no Northstar Notes password to reset. If you mean your computer account password, use your operating system's password-recovery process."
+  },
+  {
     "chunk_id": "docs/getting-started.md#0",
     "source": "docs/getting-started.md",
     "index": 0,

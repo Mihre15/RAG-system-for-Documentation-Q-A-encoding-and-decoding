@@ -132,6 +132,7 @@ class RagPipeline:
                     retrieved=hits,
                     shown=list(generation.shown),
                     prompt_tokens=generation.prompt_tokens,
+                    prompt=generation.prompt,
                     arm=decision.arm,
                     context=context_list,
                 )
@@ -146,6 +147,7 @@ class RagPipeline:
                 retrieved=hits,
                 shown=list(generation.shown),
                 prompt_tokens=generation.prompt_tokens,
+                prompt=generation.prompt,
                 arm=decision.arm,
                 context=context_list,
             )
