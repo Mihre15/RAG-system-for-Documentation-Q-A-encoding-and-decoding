@@ -58,7 +58,12 @@ class _FixedGenerator:
 
     def generate(self, question: str, passages: list[Chunk]) -> Generation:
         shown = list(passages[: self.keep])
-        return Generation(text=self.text, shown=shown, prompt_tokens=12)
+        return Generation(
+            text=self.text,
+            shown=shown,
+            prompt_tokens=12,
+            prompt="Context: notes\nQuestion: Where are notebooks stored?",
+        )
 
 
 class PipelineTests(unittest.TestCase):
@@ -104,6 +109,7 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(len(answer.retrieved), 2)
         self.assertEqual(len(answer.citations), 1)
         self.assertEqual(answer.citations[0].chunk_id, "docs/storage.md#0")
+        self.assertIn("Context: notes", answer.prompt)
 
     def test_model_refusal_hides_citations(self) -> None:
         pipeline = RagPipeline(
@@ -117,6 +123,7 @@ class PipelineTests(unittest.TestCase):
         self.assertTrue(answer.abstained)
         self.assertEqual(answer.citations, [])
         self.assertIsNotNone(answer.prompt_tokens)
+        self.assertIsNotNone(answer.prompt)
 
     def test_abstention_detector(self) -> None:
         self.assertTrue(is_abstention("I don't know."))

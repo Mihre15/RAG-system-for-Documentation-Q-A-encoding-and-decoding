@@ -35,6 +35,7 @@ from rag.generator import FlanGenerator
 from rag.loaders import load_directory
 from rag.chunking import chunk_documents
 from rag.pipeline import RagPipeline, load_or_build
+from rag.types import Answer
 
 
 def _preview(text: str, limit: int = 180) -> str:
@@ -140,13 +141,29 @@ def cmd_ask(args: argparse.Namespace) -> None:
                 print(f"LinUCB updated (arm={answer.arm}, reward={reward:.4f}).")
     if not args.verbose:
         return
+    _print_verbose(
+        answer,
+        embedding_model=embedder.model_name,
+        generation_model=generator.model_name,
+        top_k=args.top_k,
+    )
+
+
+def _print_verbose(
+    answer: Answer,
+    embedding_model: str,
+    generation_model: str,
+    top_k: int,
+) -> None:
     print()
     if answer.arm is not None:
         print(f"LinUCB arm: {answer.arm}")
     if answer.prompt_tokens is None:
-        print("Language model: not called (similarity gate).")
+        print("Prompt: not sent; the similarity gate rejected the question.")
     else:
-        print(f"Language model: called. Prompt tokens: {answer.prompt_tokens}.")
+        print(f"Prompt tokens: {answer.prompt_tokens}")
+        print("Exact prompt sent to model:")
+        print(answer.prompt if answer.prompt is not None else "(prompt unavailable)")
     print("Retrieved passages:")
     for rank, (chunk, score) in enumerate(answer.retrieved, start=1):
         print(f"{rank}. {score:.4f}  {chunk.source} (chunk {chunk.index})")

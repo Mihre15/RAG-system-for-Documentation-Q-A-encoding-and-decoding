@@ -81,8 +81,11 @@ with the nearest passage only. `ask` is what actually calls it.
 
 `ask` is the full system. The passage placed in the prompt is listed
 under **Passages used**. An abstention does not list a passage, because
-that passage did not support an answer. Add `--verbose` to see scores
-anyway.
+that passage did not support an answer. Add `--verbose` to see scores,
+the embedding and generation model IDs, requested and actual retrieval
+counts, how many passages were supplied to the model, and the exact
+prompt sent. If the similarity gate rejects the question, verbose output
+explains that no prompt was sent and the generation model was not called.
 
 You only need to run `index` yourself if you want to inspect the saved
 files in `index/`. `search` and `ask` build or reuse that index. They
