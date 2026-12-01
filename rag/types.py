@@ -56,3 +56,5 @@ class Answer:
     retrieved: list[tuple[Chunk, float]]
     shown: list[Chunk]
     prompt_tokens: int | None = None
+    arm: str | None = None
+    context: list[float] | None = None

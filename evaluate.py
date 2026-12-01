@@ -30,7 +30,11 @@ from pathlib import Path
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
 
+from rag.bandit import LinUCBPolicy
 from rag.config import (
+    BANDIT_ALPHA,
+    BANDIT_STATE_PATH,
+    BANDIT_TOKEN_COST,
     EMBEDDING_MODEL,
     GENERATION_MODEL,
     MAX_CHARS,
@@ -224,6 +228,24 @@ def chunk_stats(index) -> dict:
     }
 
 
+def _answer_is_correct(item: dict, answer) -> bool:
+    """Ground-truth check for bandit reward: expected snippet in shown passages and no forbidden snippet."""
+    if not item["answerable"]:
+        return False
+    expected = item.get("expected_snippet")
+    if not expected:
+        return False
+    needle = expected.lower()
+    shown_hit = any(needle in chunk.text.lower() for chunk in answer.shown)
+    text_hit = needle in answer.text.lower()
+    forbidden = item.get("forbidden_snippet")
+    has_forbidden = False
+    if forbidden:
+        f_needle = forbidden.lower()
+        has_forbidden = any(f_needle in chunk.text.lower() for chunk in answer.shown)
+    return (shown_hit or text_hit) and not has_forbidden
+
+
 def evaluate(args: argparse.Namespace) -> dict:
     questions = load_questions(Path(args.questions))
     started_embedder = time.perf_counter()
@@ -244,80 +266,117 @@ def evaluate(args: argparse.Namespace) -> dict:
         started_generator = time.perf_counter()
         generator = FlanGenerator()
         generator_seconds = time.perf_counter() - started_generator
-    pipeline = RagPipeline(index, embedder, generator, top_k=args.top_k)
 
+    bandit = None
+    bandit_state_path = Path(args.bandit_state)
+    if args.bandit:
+        if bandit_state_path.exists():
+            bandit = LinUCBPolicy.load(bandit_state_path)
+        else:
+            bandit = LinUCBPolicy(alpha=BANDIT_ALPHA)
+
+    pipeline = RagPipeline(
+        index,
+        embedder,
+        generator,
+        top_k=args.top_k,
+        bandit=bandit,
+    )
+
+    epochs = max(1, int(args.train_epochs)) if args.bandit else 1
     rows = []
-    for item in questions:
-        started = time.perf_counter()
-        ungated = None
-        if args.retrieval_only:
-            _vector, hits = pipeline.retrieve(item["question"], top_k=args.top_k)
-            answer = None
-        else:
-            answer = pipeline.ask(item["question"], top_k=args.top_k, use_gate=True)
-            hits = answer.retrieved
-            if not item["answerable"]:
-                ungated = pipeline.ask(
-                    item["question"], top_k=args.top_k, use_gate=False
+    for epoch in range(epochs):
+        rows = []
+        for item in questions:
+            started = time.perf_counter()
+            ungated = None
+            bandit_reward = None
+            if args.retrieval_only:
+                _vector, hits = pipeline.retrieve(item["question"], top_k=args.top_k)
+                answer = None
+            elif args.bandit:
+                answer = pipeline.ask(item["question"], top_k=args.top_k, use_bandit=True)
+                hits = answer.retrieved
+                correct = None if answer.abstained else _answer_is_correct(item, answer)
+                bandit_reward = pipeline.record_feedback(
+                    answer,
+                    correct=correct,
+                    token_cost_lambda=args.token_cost,
                 )
-        elapsed = time.perf_counter() - started
+            else:
+                answer = pipeline.ask(item["question"], top_k=args.top_k, use_gate=True)
+                hits = answer.retrieved
+                if not item["answerable"]:
+                    ungated = pipeline.ask(
+                        item["question"], top_k=args.top_k, use_gate=False
+                    )
+            elapsed = time.perf_counter() - started
 
-        rank = snippet_rank(hits, item.get("expected_snippet"))
-        top_score = hits[0][1] if hits else 0.0
-        row = {
-            "id": item["id"],
-            "group": item["group"],
-            "question": item["question"],
-            "answerable": bool(item["answerable"]),
-            "expected_snippet": item.get("expected_snippet"),
-            "why": item.get("why"),
-            "top_score": top_score,
-            "top_source": hits[0][0].source if hits else None,
-            "top_chunk_id": hits[0][0].chunk_id if hits else None,
-            "retrieved": [
-                {
-                    "rank": rank_number,
-                    "score": score,
-                    "chunk_id": chunk.chunk_id,
-                    "source": chunk.source,
-                    "text": chunk.text,
-                }
-                for rank_number, (chunk, score) in enumerate(hits, start=1)
-            ],
-            "hit_rank": rank,
-            "hit_at_1": rank == 1,
-            "hit_at_k": rank is not None,
-            "forbidden_in_top_k": forbidden_in_hits(hits, item.get("forbidden_snippet")),
-            "seconds": elapsed,
-        }
-        if answer is not None:
-            row["abstained"] = answer.abstained
-            row["answer_text"] = answer.text
-            row["generator_called"] = answer.prompt_tokens is not None
-            row["prompt_tokens"] = answer.prompt_tokens
-            row["passages_used"] = [citation.chunk_id for citation in answer.citations]
-        else:
-            row["abstained"] = None
-            row["answer_text"] = None
-            row["generator_called"] = None
-            row["prompt_tokens"] = None
-            row["passages_used"] = None
-        if ungated is not None:
-            row["ungated_abstained"] = ungated.abstained
-            row["ungated_answer"] = ungated.text
-            row["ungated_generator_called"] = ungated.prompt_tokens is not None
-        rows.append(row)
-        hit_mark = "hit" if row["hit_at_k"] else "miss"
-        if not row["answerable"]:
-            hit_mark = "n/a"
-        answer_preview = ""
-        if row["answer_text"]:
-            answer_preview = " | " + " ".join(row["answer_text"].split())[:70]
-        print(
-            f"{row['id']:4} {row['group']:13} score={row['top_score']:.4f} "
-            f"{hit_mark:4} rank={row['hit_rank']}{answer_preview}",
-            flush=True,
-        )
+            rank = snippet_rank(hits, item.get("expected_snippet"))
+            top_score = hits[0][1] if hits else 0.0
+            row = {
+                "id": item["id"],
+                "group": item["group"],
+                "question": item["question"],
+                "answerable": bool(item["answerable"]),
+                "expected_snippet": item.get("expected_snippet"),
+                "why": item.get("why"),
+                "top_score": top_score,
+                "top_source": hits[0][0].source if hits else None,
+                "top_chunk_id": hits[0][0].chunk_id if hits else None,
+                "retrieved": [
+                    {
+                        "rank": rank_number,
+                        "score": score,
+                        "chunk_id": chunk.chunk_id,
+                        "source": chunk.source,
+                        "text": chunk.text,
+                    }
+                    for rank_number, (chunk, score) in enumerate(hits, start=1)
+                ],
+                "hit_rank": rank,
+                "hit_at_1": rank == 1,
+                "hit_at_k": rank is not None,
+                "forbidden_in_top_k": forbidden_in_hits(hits, item.get("forbidden_snippet")),
+                "seconds": elapsed,
+            }
+            if answer is not None:
+                row["abstained"] = answer.abstained
+                row["answer_text"] = answer.text
+                row["generator_called"] = answer.prompt_tokens is not None
+                row["prompt_tokens"] = answer.prompt_tokens
+                row["passages_used"] = [citation.chunk_id for citation in answer.citations]
+                row["bandit_arm"] = answer.arm
+                row["bandit_reward"] = bandit_reward
+            else:
+                row["abstained"] = None
+                row["answer_text"] = None
+                row["generator_called"] = None
+                row["prompt_tokens"] = None
+                row["passages_used"] = None
+                row["bandit_arm"] = None
+                row["bandit_reward"] = None
+            if ungated is not None:
+                row["ungated_abstained"] = ungated.abstained
+                row["ungated_answer"] = ungated.text
+                row["ungated_generator_called"] = ungated.prompt_tokens is not None
+            rows.append(row)
+            if epoch == epochs - 1:
+                hit_mark = "hit" if row["hit_at_k"] else "miss"
+                if not row["answerable"]:
+                    hit_mark = "n/a"
+                answer_preview = ""
+                if row["answer_text"]:
+                    answer_preview = " | " + " ".join(row["answer_text"].split())[:70]
+                arm_info = f" arm={row['bandit_arm']}" if row["bandit_arm"] else ""
+                print(
+                    f"{row['id']:4} {row['group']:13} score={row['top_score']:.4f} "
+                    f"{hit_mark:4} rank={row['hit_rank']}{arm_info}{answer_preview}",
+                    flush=True,
+                )
+
+    if bandit is not None:
+        bandit.save(bandit_state_path)
 
     rule_rows = [
         {
@@ -329,6 +388,17 @@ def evaluate(args: argparse.Namespace) -> dict:
     ]
     recommended, successes, total = recommend_cutoff(rule_rows)
     summary = summarize(rows, MIN_SIMILARITY)
+    if bandit is not None:
+        summary["bandit"] = {
+            "state_path": str(bandit_state_path),
+            "epochs": epochs,
+            "token_cost_lambda": args.token_cost,
+            "counts": dict(bandit.counts),
+            "total_rewards": dict(bandit.total_rewards),
+            "last_epoch_reward": sum(
+                row["bandit_reward"] for row in rows if row["bandit_reward"] is not None
+            ),
+        }
     results = {
         "retrieval_only": bool(args.retrieval_only),
         "versions": package_versions(include_generation=not args.retrieval_only),
@@ -412,6 +482,12 @@ def evaluate(args: argparse.Namespace) -> dict:
             f"{summary.get('ungated_model_abstain_on_unanswerable')}/"
             f"{summary.get('ungated_model_n')}"
         )
+    if bandit is not None:
+        b_sum = summary["bandit"]
+        print(
+            f"LinUCB bandit ({b_sum['epochs']} epoch(s), token_cost={b_sum['token_cost_lambda']}): "
+            f"last_epoch_reward={b_sum['last_epoch_reward']:.4f}, counts={b_sum['counts']}"
+        )
     return results
 
 
@@ -427,6 +503,14 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Score search and the cutoff rule, and do not load the language model",
     )
+    parser.add_argument(
+        "--bandit",
+        action="store_true",
+        help="Use and update the LinUCB retrieval-depth/abstention learner",
+    )
+    parser.add_argument("--bandit-state", default=BANDIT_STATE_PATH)
+    parser.add_argument("--train-epochs", type=int, default=1)
+    parser.add_argument("--token-cost", type=float, default=BANDIT_TOKEN_COST)
     return parser
 
 

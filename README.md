@@ -152,12 +152,59 @@ model was not called.
 | `rag/threshold.py` | Precommitted cutoff rule |
 | `rag/prompt.py` | The words shown to the language model |
 | `rag/generator.py` | Decoding with FLAN-T5 |
-| `rag/pipeline.py` | Gate, then generate, then citations |
+| `rag/pipeline.py` | Gate, LinUCB integration, generate, citations |
+| `rag/bandit.py` | LinUCB retrieval-depth & abstention learner |
 | `rag/config.py` | The knobs, in one place |
-| `main.py` | `chunks`, `index`, `search`, `ask` |
-| `evaluate.py` | Hit rate and abstention counts |
+| `main.py` | `chunks`, `index`, `search`, `ask`, `bandit-status` |
+| `evaluate.py` | Hit rate, abstention counts, and `--bandit` training |
 | `docs/` | Fictional documentation, including HTML and PDF |
 | `REPORT.md` | Why the design looks like this, and what the run did |
+| `LINUCB_EXPLANATION.md` | LinUCB implementation details, changed files, and vs. Q-Learning |
+
+## LinUCB Retrieval-Depth & Abstention Learner
+
+In addition to the static `MIN_SIMILARITY` gate, the project includes a **LinUCB contextual bandit** (`rag/bandit.py`) that learns how many chunks to retrieve or when to abstain based on query and retrieval features. See `LINUCB_EXPLANATION.md` for full mathematical and architectural details.
+
+### Decisions (Actions)
+
+For each question, the learner chooses one of four actions:
+- **Retrieve 1 chunk** (`retrieve_1`)
+- **Retrieve 3 chunks** (`retrieve_3`)
+- **Retrieve 5 chunks** (`retrieve_5`)
+- **Abstain** (`abstain`, returns `"I don't know."` without calling FLAN-T5)
+
+### Reward & Hacking Risk
+
+- **Reward:** `+1` for a correct answer, `-2` for a wrong answer, `0` for abstaining, minus a token cost (`λ × tokens_used`, default `λ = 0.001`).
+- Retrieving more chunks can improve accuracy when the fact is ranked 2nd–5th, but increases token cost. Penalizing wrong answers (`-2`) more than abstaining (`0`) teaches the system to say `"I don't know."` when uncertain.
+- **Hacking risk ("Abstains almost always"):** Because `0` beats a `-2` downside whenever accuracy is below `2/3` (~66.7%), an under-trained or overly conservative learner can collapse into abstaining on everything. LinUCB's UCB exploration bonus (`alpha * sqrt(x^T A^-1 x)`) encourages trying retrieval arms early in training before settling on abstention.
+
+### How to Run (LinUCB)
+
+```bash
+# Ask with LinUCB and provide y/n feedback to update index/linucb_state.json
+python main.py ask "What pip command installs Northstar Notes?" --bandit --feedback --verbose
+
+# Train and evaluate LinUCB on eval/questions.json
+python evaluate.py --bandit --train-epochs 3
+
+# Inspect saved arm counts and rewards
+python main.py bandit-status
+
+# Run learner and reward unit tests (no model downloads required)
+python -m unittest tests.test_bandit -v
+```
+
+### Results (Learner & Unit Tests)
+
+- `python -m unittest tests.test_bandit -v`: **11/11 tests passed** (covering `+1 / -2 / 0 - λ·tokens` reward math, 7D context extraction, exploration bonus decay, synthetic depth/abstention learning, `< 2/3` accuracy abstention collapse behavior, JSON state persistence, and `RagPipeline` integration).
+- `python -m unittest discover -s tests -v`: **32/33 tests passed** on the local environment (`test_pdf_text_comes_back_out` errored only because `pypdf` is not installed in the active Python environment).
+
+### Team Roles
+
+- **Mihretab Esayas (`ATE/7353/14`)**: Document loaders, chunking pipeline, and static evaluation harness.
+- **Andualem Yaregal (`ATE/9570/14`)**: Embedding/vector index (`all-MiniLM-L6-v2`, cosine search) and FLAN-T5 decoding/prompting.
+- **Amanuel Belachew (`ATE/3350/15`)**: LinUCB retrieval-depth & abstention learner (`rag/bandit.py`), reward design, unit tests, and documentation.
 
 ## Design in one minute
 

@@ -51,3 +51,16 @@ MIN_SIMILARITY = 0.5305415
 
 # Greedy decoding length cap for the answer.
 MAX_NEW_TOKENS = 96
+
+# LinUCB contextual bandit defaults (retrieval-depth + abstention learner).
+BANDIT_ALPHA = 1.0
+BANDIT_LAMBDA = 1.0
+BANDIT_TOKEN_COST = 0.001
+BANDIT_ARMS = ("abstain", "retrieve_1", "retrieve_3", "retrieve_5")
+BANDIT_ARM_K = {
+    "abstain": 0,
+    "retrieve_1": 1,
+    "retrieve_3": 3,
+    "retrieve_5": 5,
+}
+BANDIT_STATE_PATH = "index/linucb_state.json"

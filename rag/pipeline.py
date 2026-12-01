@@ -6,8 +6,12 @@ import json
 import sys
 from pathlib import Path
 
+import numpy as np
+
+from rag.bandit import LinUCBPolicy, compute_reward, extract_context
 from rag.chunking import chunk_documents
 from rag.config import (
+    BANDIT_TOKEN_COST,
     EMBEDDING_MODEL,
     MAX_CHARS,
     MIN_BLOCK_CHARS,
@@ -66,12 +70,14 @@ class RagPipeline:
         generator,
         min_similarity: float = MIN_SIMILARITY,
         top_k: int = TOP_K,
+        bandit: LinUCBPolicy | None = None,
     ) -> None:
         self.index = index
         self.embedder = embedder
         self.generator = generator
         self.min_similarity = min_similarity
         self.top_k = top_k
+        self.bandit = bandit
 
     def retrieve(
         self, question: str, top_k: int | None = None
@@ -90,8 +96,60 @@ class RagPipeline:
         question: str,
         top_k: int | None = None,
         use_gate: bool = True,
+        use_bandit: bool | None = None,
     ) -> Answer:
         """Full path: encode, search, maybe abstain, otherwise decode."""
+        active_bandit = self.bandit is not None if use_bandit is None else use_bandit
+        if active_bandit:
+            if self.bandit is None:
+                raise RuntimeError("use_bandit=True requires a LinUCBPolicy instance.")
+            max_arm_k = max(self.bandit.arm_k.values())
+            fetch_k = max(self.top_k if top_k is None else top_k, max_arm_k)
+            _vector, hits = self.retrieve(question, fetch_k)
+            context = extract_context(question.strip(), hits)
+            decision = self.bandit.select_arm(context)
+            context_list = context.tolist()
+            if decision.k == 0:
+                return Answer(
+                    text="I don't know.",
+                    citations=[],
+                    abstained=True,
+                    retrieved=hits,
+                    shown=[],
+                    prompt_tokens=None,
+                    arm=decision.arm,
+                    context=context_list,
+                )
+            if self.generator is None:
+                raise RuntimeError("No generator loaded.")
+            passages = [chunk for chunk, _score in hits][: decision.k]
+            generation: Generation = self.generator.generate(question.strip(), passages)
+            if not generation.shown or is_abstention(generation.text):
+                return Answer(
+                    text="I don't know.",
+                    citations=[],
+                    abstained=True,
+                    retrieved=hits,
+                    shown=list(generation.shown),
+                    prompt_tokens=generation.prompt_tokens,
+                    arm=decision.arm,
+                    context=context_list,
+                )
+            citations = [
+                Citation(source=chunk.source, index=chunk.index, chunk_id=chunk.chunk_id)
+                for chunk in generation.shown
+            ]
+            return Answer(
+                text=generation.text.strip(),
+                citations=citations,
+                abstained=False,
+                retrieved=hits,
+                shown=list(generation.shown),
+                prompt_tokens=generation.prompt_tokens,
+                arm=decision.arm,
+                context=context_list,
+            )
+
         _vector, hits = self.retrieve(question, top_k)
         best_score = hits[0][1] if hits else 0.0
         if use_gate and best_score < self.min_similarity:
@@ -107,7 +165,7 @@ class RagPipeline:
             raise RuntimeError("No generator loaded.")
 
         passages = [chunk for chunk, _score in hits][:PROMPT_PASSAGES]
-        generation: Generation = self.generator.generate(question.strip(), passages)
+        generation = self.generator.generate(question.strip(), passages)
         # No passage left in the prompt means the model would be guessing.
         if not generation.shown or is_abstention(generation.text):
             return Answer(
@@ -130,6 +188,30 @@ class RagPipeline:
             shown=list(generation.shown),
             prompt_tokens=generation.prompt_tokens,
         )
+
+    def record_feedback(
+        self,
+        answer: Answer,
+        correct: bool | None,
+        token_cost_lambda: float = BANDIT_TOKEN_COST,
+    ) -> float:
+        """Compute reward for an Answer and update the LinUCB policy."""
+        if self.bandit is None:
+            raise RuntimeError("No LinUCBPolicy attached to RagPipeline.")
+        if answer.arm is None or answer.context is None:
+            raise ValueError("Answer does not contain bandit arm/context metadata.")
+        reward = compute_reward(
+            abstained=answer.abstained,
+            correct=correct,
+            tokens_used=answer.prompt_tokens,
+            token_cost_lambda=token_cost_lambda,
+        )
+        self.bandit.update(
+            answer.arm,
+            np.asarray(answer.context, dtype=np.float64),
+            reward,
+        )
+        return reward
 
 
 def build_index(
